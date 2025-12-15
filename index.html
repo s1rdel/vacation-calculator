@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Відпустка</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; max-width: 900px; margin: 24px auto; padding: 0 12px; }
+    .row { display:flex; gap:12px; flex-wrap:wrap; align-items:end; margin:10px 0; }
+    label { display:flex; flex-direction:column; gap:6px; }
+    input, textarea, button { padding:8px; font-size:14px; }
+    input[type="date"], input[type="number"] { min-width: 210px; }
+    textarea { width:100%; min-height:90px; }
+    .box { border:1px solid #ddd; border-radius:10px; padding:14px; margin:12px 0; }
+    .muted { color:#666; font-size:13px; }
+    .warn { color:#b00020; }
+    .ok { color:#065f0a; }
+    code { background:#f3f3f3; padding:2px 6px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <h1>Відпустка</h1>
+  <p class="muted">
+    Заповни будь-які <b>2</b> поля (початок / кінець / тривалість) і натисни <b>Розрахувати</b>.
+    Дати рахуються <b>включно</b> (за замовчуванням). Святкові дні не враховуються.
+  </p>
+
+  <div class="box">
+    <div class="row">
+      <label>Дата початку
+        <input id="start" type="date">
+      </label>
+
+      <label>Дата завершення
+        <input id="end" type="date">
+      </label>
+
+      <label>Тривалість (днів)
+        <input id="days" type="number" min="1" step="1" placeholder="Напр. 14">
+      </label>
+    </div>
+
+    <label>Святкові дні (по одному в рядок, формат <code>YYYY-MM-DD</code>)
+      <textarea id="holidays" placeholder="2025-01-01&#10;2025-03-08"></textarea>
+    </label>
+
+    <div class="row">
+      <button id="calc">Розрахувати</button>
+      <button id="reset">Скинути</button>
+      <span id="status" class="muted"></span>
+    </div>
+
+    <div id="warnings" class="warn"></div>
+  </div>
+
+  <div class="box">
+    <h2>Результат</h2>
+    <div id="result" class="ok">Заповни 2 поля і натисни “Розрахувати”.</div>
+  </div>
+
+<script>
+  // Короткий доступ к элементам
+  function el(id) { return document.getElementById(id); }
+
+  // Превратить "YYYY-MM-DD" в Date (UTC), чтобы не ловить баги часового пояса
+  function toDate(ymd) {
+    if (!ymd) return null;
+    const [y, m, d] = ymd.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d));
+  }
+
+  // Превратить Date (UTC) обратно в "YYYY-MM-DD"
+  function toYMD(date) {
+    const y = date.getUTCFullYear();
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(date.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  // Добавить дни (dir = +1 или -1)
+  function addDay(date, dir) {
+    const copy = new Date(date.getTime());
+    copy.setUTCDate(copy.getUTCDate() + dir);
+    return copy;
+  }
+
+  // Прочитать праздники и сделать Set строк "YYYY-MM-DD"
+  function makeHolidaySet(text) {
+    const set = new Set();
+    const lines = (text || "").split(/\r?\n/);
+    for (const line of lines) {
+      const s = line.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) set.add(s);
+    }
+    return set;
+  }
+
+  // Показать предупреждение про воскресенье (0 = Sunday)
+  function showWarnings(start, end) {
+    const msgs = [];
+    if (start && start.getUTCDay() === 0) msgs.push("Дата початку припадає на неділю.");
+    if (end && end.getUTCDay() === 0) msgs.push("Дата завершення припадає на неділю.");
+    el("warnings").textContent = msgs.join(" ");
+  }
+
+  // Посчитать длительность по датам (включительно), исключая праздники
+  function calcDays(start, end, holidaySet) {
+    if (end.getTime() < start.getTime()) return null;
+
+    let count = 0;
+    for (let cur = start; cur.getTime() <= end.getTime(); cur = addDay(cur, +1)) {
+      if (!holidaySet.has(toYMD(cur))) count++;
+    }
+    return count;
+  }
+
+  // Найти дату завершения по start + days (включительно)
+  function calcEnd(start, days, holidaySet) {
+    let cur = start;
+    let got = 0;
+
+    while (got < days) {
+      if (!holidaySet.has(toYMD(cur))) got++;
+      if (got === days) break;
+      cur = addDay(cur, +1);
+    }
+    return cur; // включительно
+  }
+
+  // Найти дату начала по end + days (включительно)
+  function calcStart(end, days, holidaySet) {
+    let cur = end;
+    let got = 0;
+
+    while (got < days) {
+      if (!holidaySet.has(toYMD(cur))) got++;
+      if (got === days) break;
+      cur = addDay(cur, -1);
+    }
+    return cur; // включительно
+  }
+
+  function run() {
+    const start = toDate(el("start").value);
+    const end = toDate(el("end").value);
+
+    const daysStr = el("days").value.trim();
+    const days = (daysStr === "") ? null : Number(daysStr);
+
+    const holidaySet = makeHolidaySet(el("holidays").value);
+
+    showWarnings(start, end);
+
+    const filled = (start ? 1 : 0) + (end ? 1 : 0) + (Number.isFinite(days) ? 1 : 0);
+    if (filled < 2) {
+      el("status").textContent = "Потрібно заповнити 2 поля.";
+      el("result").textContent = "Заповни 2 поля і натисни “Розрахувати”.";
+      return;
+    }
+
+    // 1) start + end -> days
+    if (start && end && !Number.isFinite(days)) {
+      const dur = calcDays(start, end, holidaySet);
+      if (dur === null) {
+        el("status").textContent = "Помилка: кінець раніше початку.";
+        el("result").textContent = "Перевір дати.";
+        return;
+      }
+      el("days").value = dur;
+      el("status").textContent = "Розраховано тривалість.";
+      el("result").textContent = `Тривалість: ${dur} днів (без свят).`;
+      return;
+    }
+
+    // 2) start + days -> end
+    if (start && Number.isFinite(days) && !end) {
+      if (days < 1) {
+        el("status").textContent = "Помилка: тривалість має бути >= 1.";
+        el("result").textContent = "Введи коректну тривалість.";
+        return;
+      }
+      const computedEnd = calcEnd(start, days, holidaySet);
+      el("end").value = toYMD(computedEnd);
+      showWarnings(start, computedEnd);
+      el("status").textContent = "Розраховано дату завершення.";
+      el("result").textContent = `Дата завершення: ${toYMD(computedEnd)}`;
+      return;
+    }
+
+    // 3) end + days -> start
+    if (end && Number.isFinite(days) && !start) {
+      if (days < 1) {
+        el("status").textContent = "Помилка: тривалість має бути >= 1.";
+        el("result").textContent = "Введи коректну тривалість.";
+        return;
+      }
+      const computedStart = calcStart(end, days, holidaySet);
+      el("start").value = toYMD(computedStart);
+      showWarnings(computedStart, end);
+      el("status").textContent = "Розраховано дату початку.";
+      el("result").textContent = `Дата початку: ${toYMD(computedStart)}`;
+      return;
+    }
+
+    // Если заполнены все 3 поля, делаем простую вещь: считаем длительность по датам и перезаписываем поле days (чтобы не было путаницы).
+    if (start && end && Number.isFinite(days)) {
+      const dur = calcDays(start, end, holidaySet);
+      if (dur === null) {
+        el("status").textContent = "Помилка: кінець раніше початку.";
+        el("result").textContent = "Перевір дати.";
+        return;
+      }
+      el("days").value = dur;
+      el("status").textContent = "Тривалість перерахована по датах.";
+      el("result").textContent = `Тривалість: ${dur} днів (без свят).`;
+      return;
+    }
+
+    el("status").textContent = "Невідома комбінація даних.";
+    el("result").textContent = "Заповни 2 поля (або очисть зайве поле).";
+  }
+
+  el("calc").addEventListener("click", run);
+
+  el("reset").addEventListener("click", () => {
+    el("start").value = "";
+    el("end").value = "";
+    el("days").value = "";
+    el("holidays").value = "";
+    el("warnings").textContent = "";
+    el("status").textContent = "";
+    el("result").textContent = "Заповни 2 поля і натисни “Розрахувати”.";
+  });
+</script>
+</body>
+</html>
